@@ -125,6 +125,8 @@ func TestSlowRejectHookAnswersErrorWithinBudget(t *testing.T) {
 }
 
 // khatru's own NIP-09 lookup ({kinds:[5], "#e":[id]}) runs before the store.
+// The error comes from the store: the abandoned lookup returns an error, which
+// khatru skips, and the store then finds the shared deadline already passed.
 func TestSlowDeletionLookupAnswersErrorWithinBudget(t *testing.T) {
 	block := stuck(t)
 	c := start(t, func(r *khatru.Relay) {
@@ -233,6 +235,97 @@ func TestClientQuerySlowerThanBudgetIsNotCut(t *testing.T) {
 		}
 		var typ string
 		_ = json.Unmarshal(msg[0], &typ)
+		if typ == "EVENT" {
+			got = true
+		}
+		if typ == "EOSE" {
+			break
+		}
+	}
+	if !got {
+		t.Error("REQ returned no event")
+	}
+}
+
+// If the old version's delete is abandoned it may still land, so the new
+// version must still be stored, or the address is left with nothing.
+func TestAbandonedReplaceDeleteStillStoresNewVersion(t *testing.T) {
+	var previous nostr.Event
+	stored := make(chan string, 4)
+	c := start(t, func(r *khatru.Relay) {
+		r.QueryEvents = append(r.QueryEvents, func(_ context.Context, f nostr.Filter) (chan *nostr.Event, error) {
+			if f.Limit != 1 {
+				return noEvents()
+			}
+			ch := make(chan *nostr.Event, 1)
+			ch <- &previous
+			close(ch)
+			return ch, nil
+		})
+		// Slower than the budget, but it does finish: the old version is gone.
+		r.DeleteEvent = append(r.DeleteEvent, func(context.Context, *nostr.Event) error {
+			time.Sleep(2 * budget)
+			return nil
+		})
+		r.StoreEvent = append(r.StoreEvent, func(_ context.Context, evt *nostr.Event) error {
+			stored <- evt.ID
+			return nil
+		})
+	})
+	previous = c.event(10002, nil)
+	previous.CreatedAt -= 60
+	next := c.event(10002, nil)
+	c.wantError(next)
+	select {
+	case id := <-stored:
+		if id != next.ID {
+			t.Errorf("stored %s, want the new version %s", id, next.ID)
+		}
+	case <-time.After(readWait):
+		t.Error("new version never stored after its old version's delete was abandoned")
+	}
+}
+
+// A client REQ shaped like khatru's replace lookup, for an address being
+// written at that moment, is still a client read: not on the write's budget.
+func TestClientREQDuringWriteOfSameAddressIsNotCut(t *testing.T) {
+	block := stuck(t)
+	writing := make(chan struct{})
+	want := nostr.Event{ID: strings.Repeat("b", 64), Kind: 10002}
+	c := start(t, func(r *khatru.Relay) {
+		r.RejectEvent = append(r.RejectEvent, func(context.Context, *nostr.Event) (bool, string) {
+			close(writing)
+			return false, ""
+		})
+		r.QueryEvents = append(r.QueryEvents, func(context.Context, nostr.Filter) (chan *nostr.Event, error) {
+			time.Sleep(2 * budget)
+			ch := make(chan *nostr.Event, 1)
+			ch <- &want
+			close(ch)
+			return ch, nil
+		})
+		r.StoreEvent = append(r.StoreEvent, func(context.Context, *nostr.Event) error { block(); return nil })
+	})
+	evt := c.event(10002, nil)
+	if err := c.conn.WriteJSON([]any{"EVENT", evt}); err != nil {
+		t.Fatal(err)
+	}
+	<-writing
+	if err := c.conn.WriteJSON([]any{"REQ", "s", map[string]any{"kinds": []int{10002}, "authors": []string{evt.PubKey}, "limit": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(readWait))
+	var got bool
+	for {
+		var msg []json.RawMessage
+		if err := c.conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var typ string
+		_ = json.Unmarshal(msg[0], &typ)
+		if typ == "NOTICE" {
+			t.Errorf("REQ got a NOTICE: %s", msg[1])
+		}
 		if typ == "EVENT" {
 			got = true
 		}

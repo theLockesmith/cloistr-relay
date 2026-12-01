@@ -773,7 +773,9 @@ func main() {
 	// One deadline per EVENT across every write-path hook registered above, so
 	// a slow database gets the client an "error:" OK instead of silence. After
 	// all hook registration; before metrics and observability, which fold
-	// RejectEvent into one wrapper of their own and log what it refuses.
+	// RejectEvent into one wrapper of their own and log what it refuses. Their
+	// OnEventSaved hooks are appended after this and so are NOT on the budget:
+	// keep anything registered below this point in-memory and fast.
 	if cfg.EventBudget > 0 {
 		eventbudget.New(cfg.EventBudget).Apply(r)
 		log.Printf("Event processing budget: %v", cfg.EventBudget)

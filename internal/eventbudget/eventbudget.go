@@ -16,6 +16,10 @@
 // then gets an explicit "error:" OK it can retry. A stage abandoned mid-store
 // may still finish later, so the message says the save was not confirmed; a
 // retry of a stored event is answered as a duplicate.
+//
+// Not covered: a kind-5 deletion request's own lookups and deletes, which
+// khatru runs (handleDeleteRequest) before any RejectEvent hook, so before the
+// event's clock starts; and OnEventSaved hooks registered after Apply.
 package eventbudget
 
 import (
@@ -53,12 +57,15 @@ type Budget struct {
 
 	mu       sync.Mutex
 	inflight map[string]time.Time
+	// orphaned holds addresses whose old version may still be deleted by an
+	// abandoned replace delete; their new version must be stored regardless.
+	orphaned map[string]bool
 	begins   int
 }
 
 // New returns a Budget allowing limit per EVENT.
 func New(limit time.Duration) *Budget {
-	return &Budget{limit: limit, inflight: make(map[string]time.Time)}
+	return &Budget{limit: limit, inflight: make(map[string]time.Time), orphaned: make(map[string]bool)}
 }
 
 // Apply wraps every write-path hook registered on r so far. Call it once,
@@ -85,7 +92,13 @@ func (b *Budget) Apply(r *khatru.Relay) {
 		r.OnEventSaved[i] = b.wrapOnSaved(h)
 	}
 	r.OnEventSaved = append(r.OnEventSaved, b.finish)
+	// Ephemeral events run the RejectEvent hooks but never OnEventSaved.
+	r.OnEphemeralEvent = append(r.OnEphemeralEvent, b.finish)
 }
+
+// detachedStoreTimeout bounds a store that outlives its event's budget (see
+// wrapStore). Generous: it only has to beat a stalled connection.
+const detachedStoreTimeout = time.Minute
 
 // address is khatru's "kind:pubkey:d" form, as its replace and #a lookups build it.
 func address(kind int, pubkey, d string) string {
@@ -122,6 +135,7 @@ func (b *Budget) begin(_ context.Context, evt *nostr.Event) (bool, string) {
 		for k, d := range b.inflight {
 			if now.Sub(d) > b.limit {
 				delete(b.inflight, k)
+				delete(b.orphaned, k)
 			}
 		}
 	}
@@ -134,7 +148,29 @@ func (b *Budget) finish(_ context.Context, evt *nostr.Event) {
 	defer b.mu.Unlock()
 	for _, k := range keys(evt) {
 		delete(b.inflight, k)
+		delete(b.orphaned, k)
 	}
+}
+
+func (b *Budget) setOrphaned(key string, v bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if v {
+		b.orphaned[key] = true
+	} else {
+		delete(b.orphaned, key)
+	}
+}
+
+func (b *Budget) isOrphaned(evt *nostr.Event) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range keys(evt) {
+		if b.orphaned[k] {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Budget) deadline(key string) (time.Time, bool) {
@@ -201,6 +237,19 @@ func (b *Budget) wrapStore(h func(context.Context, *nostr.Event) error) func(con
 		err, ok := run(ctx, b.eventDeadline(evt), func(ctx context.Context) error { return h(ctx, evt) })
 		if !ok {
 			exceeded("store", evt)
+			if b.isOrphaned(evt) {
+				// The old version's delete was abandoned, not stopped, and may
+				// still land; refusing this store outright could leave the
+				// address with no version at all. Store it anyway, detached
+				// from the client, which is still told to retry.
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), detachedStoreTimeout)
+					defer cancel()
+					if err := h(ctx, evt); err != nil {
+						log.Printf("event budget: detached store of %s after abandoned replace failed: %v", evt.ID, err)
+					}
+				}()
+			}
 			return errors.New(storeMsg)
 		}
 		return err
@@ -211,15 +260,20 @@ func (b *Budget) wrapDelete(h func(context.Context, *nostr.Event) error) func(co
 	return func(ctx context.Context, previous *nostr.Event) error {
 		// Only the delete khatru makes while replacing an event in flight is
 		// on the budget; NIP-09 deletion requests are not.
-		d, inflight := b.deadline(address(previous.Kind, previous.PubKey, previous.Tags.GetD()))
+		key := address(previous.Kind, previous.PubKey, previous.Tags.GetD())
+		d, inflight := b.deadline(key)
 		if !inflight {
 			return h(ctx, previous)
 		}
+		// Mark first: once the delete starts it may land even if abandoned.
+		// khatru ignores this hook's error and goes on to the store.
+		b.setOrphaned(key, true)
 		err, ok := run(ctx, d, func(ctx context.Context) error { return h(ctx, previous) })
 		if !ok {
 			exceeded("replace_delete", previous)
 			return context.DeadlineExceeded
 		}
+		b.setOrphaned(key, false)
 		return err
 	}
 }
@@ -244,9 +298,8 @@ func (b *Budget) wrapOnSaved(h func(context.Context, *nostr.Event)) func(context
 //     from a client: go-nostr decodes a REQ's "#e" into the "e" key.
 //   - deletion by address: {kinds:[5], "#a":[address]}, likewise.
 //   - replace: {kinds:[k], authors:[pk], limit:1}, plus {"d":[d]} when
-//     addressable. A client REQ of the same shape is only put on the budget
-//     while that exact address is being written, which costs it nothing unless
-//     it is slower than the write's own deadline.
+//     addressable. A client REQ can have the same shape; wrapQuery tells them
+//     apart by the subscription id khatru puts on a REQ's context.
 func internalKey(f nostr.Filter) (string, bool) {
 	if len(f.Kinds) == 1 && f.Kinds[0] == 5 && len(f.Tags) == 1 {
 		if v, ok := f.Tags["#e"]; ok && len(v) == 1 {
@@ -268,6 +321,18 @@ func internalKey(f nostr.Filter) (string, bool) {
 	return "", false
 }
 
+// clientREQ reports whether ctx belongs to a client's REQ, which khatru tags
+// with its subscription id; its own lookups while adding an event carry none.
+// khatru.GetSubscriptionID panics when the id is absent, hence the recover.
+func clientREQ(ctx context.Context) (is bool) {
+	defer func() {
+		if recover() != nil {
+			is = false
+		}
+	}()
+	return khatru.GetSubscriptionID(ctx) != ""
+}
+
 type queryResult struct {
 	events []*nostr.Event
 	err    error
@@ -276,7 +341,7 @@ type queryResult struct {
 func (b *Budget) wrapQuery(h func(context.Context, nostr.Filter) (chan *nostr.Event, error)) func(context.Context, nostr.Filter) (chan *nostr.Event, error) {
 	return func(ctx context.Context, f nostr.Filter) (chan *nostr.Event, error) {
 		key, internal := internalKey(f)
-		if !internal {
+		if !internal || clientREQ(ctx) {
 			return h(ctx, f)
 		}
 		d, inflight := b.deadline(key)

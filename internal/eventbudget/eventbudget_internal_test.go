@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 )
 
@@ -50,5 +51,20 @@ func TestInternalKey(t *testing.T) {
 		if got != tt.want || ok != tt.ok {
 			t.Errorf("%s: internalKey = %q, %v; want %q, %v", tt.name, got, ok, tt.want, tt.ok)
 		}
+	}
+}
+
+// Ephemeral events start a clock in begin but never reach OnEventSaved.
+func TestEphemeralEventEntriesAreCleared(t *testing.T) {
+	r := khatru.NewRelay()
+	b := New(time.Second)
+	b.Apply(r)
+	evt := &nostr.Event{ID: strings.Repeat("f", 64), Kind: 20001}
+	b.begin(context.Background(), evt)
+	for _, h := range r.OnEphemeralEvent {
+		h(context.Background(), evt)
+	}
+	if _, ok := b.deadline(evt.ID); ok {
+		t.Error("ephemeral event still in flight after it was handled")
 	}
 }
