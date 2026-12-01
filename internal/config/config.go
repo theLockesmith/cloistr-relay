@@ -115,6 +115,13 @@ type Config struct {
 	// client libraries wait. 0 disables it. EVENT_BUDGET_MS, default 8s.
 	EventBudget time.Duration
 
+	// DBAsyncCommit turns off synchronous_commit on the relay's event-store
+	// connections only (not the raw pool, not the shared 'cloistr' role):
+	// a commit returns without waiting for the WAL flush. Trade: on a primary
+	// crash, up to ~3 x wal_writer_delay of already-OK'd events can be lost;
+	// no corruption. DB_ASYNC_COMMIT=true, default false.
+	DBAsyncCommit bool
+
 	// Profiling
 	PProfEnabled bool // Enable pprof endpoints at /debug/pprof/
 
@@ -484,6 +491,10 @@ func Load() (*Config, error) {
 	}
 	if protectedAllow := os.Getenv("PROTECTED_EVENTS_ALLOW"); protectedAllow == "false" || protectedAllow == "0" {
 		cfg.ProtectedEventsAllow = false
+	}
+
+	if v := os.Getenv("DB_ASYNC_COMMIT"); v == "true" || v == "1" {
+		cfg.DBAsyncCommit = true
 	}
 
 	// Database connection pool tuning

@@ -105,6 +105,7 @@ to reach the other relay pods; see [Ban propagation across pods](#ban-propagatio
 | `DB_CONN_MAX_LIFETIME` | 5m | Max connection lifetime |
 | `DB_CONN_MAX_IDLE_TIME` | 1m | Max idle time before closing |
 | `EVENT_BUDGET_MS` | 8000 | Max time one EVENT may take before the client gets its OK; `0` disables |
+| `DB_ASYNC_COMMIT` | false | `true`: the event-store pool runs with `synchronous_commit=off`, so EVENT writes don't wait for the WAL flush. On a primary crash up to ~3 x `wal_writer_delay` of already-OK'd events can be lost; no corruption. Raw pool and the shared DB role are untouched |
 
 **Event budget.** Every stage of a write (the per-event checks, the relay's
 deletion lookups, the store, the replace of an older version, the hooks after
