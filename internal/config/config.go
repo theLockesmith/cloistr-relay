@@ -109,6 +109,12 @@ type Config struct {
 	DBConnMaxLifetime time.Duration // Max connection lifetime (default: 5m)
 	DBConnMaxIdleTime time.Duration // Max idle time before closing (default: 1m)
 
+	// EventBudget caps how long one EVENT may take before the client gets its
+	// OK; a stage still running then is abandoned and the client gets an
+	// "error:" it can retry (internal/eventbudget). Kept under the ~10s that
+	// client libraries wait. 0 disables it. EVENT_BUDGET_MS, default 8s.
+	EventBudget time.Duration
+
 	// Profiling
 	PProfEnabled bool // Enable pprof endpoints at /debug/pprof/
 
@@ -218,6 +224,7 @@ func Load() (*Config, error) {
 		DBMaxIdleConns:    10,               // Keep connections warm
 		DBConnMaxLifetime: 5 * time.Minute,  // Prevent stale connections
 		DBConnMaxIdleTime: 1 * time.Minute,  // Release idle connections
+		EventBudget:       8 * time.Second,  // Under nostr-sdk's ~10s publish wait
 	}
 
 	// Override from environment variables
@@ -480,6 +487,11 @@ func Load() (*Config, error) {
 	}
 
 	// Database connection pool tuning
+	if v := os.Getenv("EVENT_BUDGET_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.EventBudget = time.Duration(n) * time.Millisecond
+		}
+	}
 	if maxOpen := os.Getenv("DB_MAX_OPEN_CONNS"); maxOpen != "" {
 		if v, err := strconv.Atoi(maxOpen); err == nil && v > 0 {
 			cfg.DBMaxOpenConns = v

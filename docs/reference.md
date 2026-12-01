@@ -104,6 +104,17 @@ to reach the other relay pods; see [Ban propagation across pods](#ban-propagatio
 | `DB_MAX_IDLE_CONNS` | 10 | Max idle connections |
 | `DB_CONN_MAX_LIFETIME` | 5m | Max connection lifetime |
 | `DB_CONN_MAX_IDLE_TIME` | 1m | Max idle time before closing |
+| `EVENT_BUDGET_MS` | 8000 | Max time one EVENT may take before the client gets its OK; `0` disables |
+
+**Event budget.** Every stage of a write (the per-event checks, the relay's
+deletion lookups, the store, the replace of an older version, the hooks after
+saving) shares one deadline per EVENT. A stage still running when it passes is
+abandoned and the client gets an `error:` OK it can retry, instead of no answer
+at all. Client libraries wait about 10s (nostr-sdk), so the default stays under
+that. A store abandoned this way may still complete later; a retry is then
+answered as a duplicate. `nostr_relay_event_budget_exceeded_total{stage}` counts
+these, and each is logged as "event budget exceeded during <stage>". Added
+2026-12-01, when a slow shared Postgres left clients with bare publish timeouts.
 
 ### NIP-59 Gift Wrap
 
