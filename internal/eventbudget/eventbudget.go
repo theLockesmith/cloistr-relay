@@ -34,6 +34,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
 )
 
 var exceededTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -87,6 +89,9 @@ func (b *Budget) Apply(r *khatru.Relay) {
 	}
 	for i, h := range r.DeleteEvent {
 		r.DeleteEvent[i] = b.wrapDelete(h)
+	}
+	for i, h := range r.ReplaceEvent {
+		r.ReplaceEvent[i] = b.wrapReplace(h)
 	}
 	r.OnEventSaved = []func(context.Context, *nostr.Event){b.afterSave(r.OnEventSaved), b.finish}
 	// Ephemeral events run the RejectEvent hooks but never OnEventSaved.
@@ -273,6 +278,46 @@ func (b *Budget) wrapDelete(h func(context.Context, *nostr.Event) error) func(co
 		}
 		b.setOrphaned(key, false)
 		return err
+	}
+}
+
+// wrapReplace bounds a ReplaceEvent hook (the single-transaction replace).
+//
+// The hook runs on a context the deadline does not cancel, carrying a commit
+// gate: cancelling a lib/pq transaction mid-statement neither unblocks it nor
+// says whether it committed, while the gate settles that race exactly. At the
+// deadline the gate is abandoned; a transaction that has not yet claimed its
+// commit then rolls back at its next step, so the previous version stays and
+// the client's "try again" is literally true. If the commit was already
+// claimed, it may still land: the client is told the save was not confirmed,
+// and its retry is answered as a duplicate.
+func (b *Budget) wrapReplace(h func(context.Context, *nostr.Event) error) func(context.Context, *nostr.Event) error {
+	return func(ctx context.Context, evt *nostr.Event) error {
+		deadline := b.eventDeadline(evt)
+		if time.Until(deadline) <= 0 {
+			exceeded("replace", evt)
+			return errors.New(storeMsg)
+		}
+		gate := commitgate.New()
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
+			defer cancel()
+			done <- h(commitgate.With(ctx, gate), evt)
+		}()
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		select {
+		case err := <-done:
+			return err
+		case <-timer.C:
+			if gate.Abandon() {
+				exceeded("replace", evt)
+			} else {
+				exceeded("replace_commit", evt)
+			}
+			return errors.New(storeMsg)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package eventbudget_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/fiatjaf/khatru"
 	"github.com/nbd-wtf/go-nostr"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventbudget"
 )
 
@@ -372,5 +374,80 @@ func TestClientREQDuringWriteOfSameAddressIsNotCut(t *testing.T) {
 	}
 	if !got {
 		t.Error("REQ returned no event")
+	}
+}
+
+// A replace still running at the deadline is abandoned through its commit
+// gate: the client gets an error within the budget, and the transaction, when
+// it reaches its commit, is told to roll back.
+func TestSlowReplaceIsAbandonedBeforeCommit(t *testing.T) {
+	release := make(chan struct{})
+	claimed := make(chan bool, 1)
+	c := start(t, func(r *khatru.Relay) {
+		r.ReplaceEvent = append(r.ReplaceEvent, func(ctx context.Context, _ *nostr.Event) error {
+			<-release
+			claimed <- commitgate.From(ctx).ClaimCommit()
+			return nil
+		})
+	})
+	c.wantError(c.event(30078, nostr.Tags{{"d", "x"}}))
+	close(release)
+	select {
+	case ok := <-claimed:
+		if ok {
+			t.Fatal("an abandoned replace was allowed to commit")
+		}
+	case <-time.After(readWait):
+		t.Fatal("replace never reached its commit")
+	}
+}
+
+// The replace runs on a context the deadline does not cancel, so a rollback
+// decided by the gate is not pre-empted by a cancelled statement.
+func TestReplaceContextOutlivesBudget(t *testing.T) {
+	release := make(chan struct{})
+	ctxErr := make(chan error, 1)
+	c := start(t, func(r *khatru.Relay) {
+		r.ReplaceEvent = append(r.ReplaceEvent, func(ctx context.Context, _ *nostr.Event) error {
+			<-release
+			ctxErr <- ctx.Err()
+			return nil
+		})
+	})
+	c.wantError(c.event(30078, nostr.Tags{{"d", "x"}}))
+	close(release)
+	if err := <-ctxErr; err != nil {
+		t.Fatalf("replace context was cancelled at the deadline: %v", err)
+	}
+}
+
+// A replace that claimed its commit before the deadline but is still
+// committing is NOT reported as saved: the client is told to try again.
+func TestReplaceCommittingAtDeadlineIsNotConfirmed(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	c := start(t, func(r *khatru.Relay) {
+		r.ReplaceEvent = append(r.ReplaceEvent, func(ctx context.Context, _ *nostr.Event) error {
+			if !commitgate.From(ctx).ClaimCommit() {
+				t.Error("fresh replace could not claim its commit")
+			}
+			<-release
+			return nil
+		})
+	})
+	c.wantError(c.event(30078, nostr.Tags{{"d", "x"}}))
+}
+
+func TestFastReplaceUnchanged(t *testing.T) {
+	c := start(t, func(r *khatru.Relay) {
+		r.ReplaceEvent = append(r.ReplaceEvent, func(ctx context.Context, _ *nostr.Event) error {
+			if !commitgate.From(ctx).ClaimCommit() {
+				return errors.New("gate refused a fast replace")
+			}
+			return nil
+		})
+	})
+	if ok, reason, _ := c.publish(c.event(30078, nostr.Tags{{"d", "x"}})); !ok {
+		t.Fatalf("fast replace refused: %s", reason)
 	}
 }
