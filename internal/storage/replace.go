@@ -116,13 +116,13 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		var v storedVersion
 		var tagsj []byte
 		if err := rows.Scan(&v.id, &v.createdAt, &tagsj); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("replace lookup: %w", err)
 		}
 		_ = json.Unmarshal(tagsj, &v.tags)
 		versions = append(versions, v)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("replace lookup: %w", err)
 	}
@@ -189,10 +189,10 @@ func isOlder(prev storedVersion, next *nostr.Event) bool {
 
 // expired reports a NIP-40 expiration tag in the past.
 func expired(tags nostr.Tags, now int64) bool {
-	t := tags.GetFirst([]string{"expiration", ""})
-	if t == nil || len(*t) < 2 {
+	t := tags.Find("expiration")
+	if len(t) < 2 {
 		return false
 	}
-	at, err := strconv.ParseInt((*t)[1], 10, 64)
+	at, err := strconv.ParseInt(t[1], 10, 64)
 	return err == nil && at <= now
 }

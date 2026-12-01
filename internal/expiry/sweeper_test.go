@@ -4,28 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	_ "github.com/lib/pq"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/testdb"
 )
 
 func testDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://postgres:postgres@localhost:5450/nostr_test?sslmode=disable"
-	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := sql.Open("postgres", testdb.URL(t, "postgres://postgres:postgres@localhost:5450/nostr_test?sslmode=disable"))
 	if err != nil {
-		t.Skipf("cannot open test database: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		t.Skipf("cannot reach test database: %v", err)
+		t.Fatalf("open test database: %v", err)
 	}
 	return db
 }

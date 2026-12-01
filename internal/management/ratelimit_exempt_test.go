@@ -3,24 +3,16 @@ package management
 import (
 	"database/sql"
 	"encoding/json"
-	"os"
 	"testing"
 
 	_ "github.com/lib/pq"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/testdb"
 )
 
 func testDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
+	return testdb.Open(t, "")
 }
 
 func TestStore_RateLimitExemptions(t *testing.T) {
@@ -110,8 +102,8 @@ func TestMethodHandler_RateLimitExemptDispatch(t *testing.T) {
 func TestSupportedMethods_IncludesRateLimitExemptions(t *testing.T) {
 	expected := map[string]bool{
 		"exemptpubkeyfromratelimit": false,
-		"removeexemptpubkey":       false,
-		"listratelimitexemptions":  false,
+		"removeexemptpubkey":        false,
+		"listratelimitexemptions":   false,
 	}
 	for _, m := range SupportedMethods {
 		if _, ok := expected[m]; ok {

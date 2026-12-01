@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/lib/pq"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/storage"
+	_ "github.com/lib/pq"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/testdb"
 )
 
 // localTestDBURL is the fallback for local runs without TEST_DATABASE_URL:
@@ -29,21 +31,8 @@ func localTestDBURL() string {
 
 func testDBURL(t *testing.T) string {
 	t.Helper()
-	// CI provides the whole URL; without this every test here skipped in CI.
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		url = localTestDBURL()
-	}
-
-	db, err := sql.Open("postgres", url)
-	if err != nil {
-		t.Skipf("cannot open test database: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	if err := db.Ping(); err != nil {
-		t.Skipf("cannot reach test database: %v", err)
-	}
-	return url
+	// CI provides the whole URL; without it this falls back to a local database.
+	return testdb.URL(t, localTestDBURL())
 }
 
 // TestDDLLock_UnlockReleasesWhileConnOpen proves that Unlock releases the lock
