@@ -116,6 +116,19 @@ answered as a duplicate. `nostr_relay_event_budget_exceeded_total{stage}` counts
 these, and each is logged as "event budget exceeded during <stage>". Added
 2026-12-01, when a slow shared Postgres left clients with bare publish timeouts.
 
+**Replaceable and addressable events are one transaction.** Storing a new
+version of a replaceable (10000-19999, 0, 3) or addressable (30000-39999) event
+takes a per-address advisory lock, finds the stored versions, deletes the older
+ones, tombstones them in `deleted_event`, inserts the new one and commits, all
+at once (`storage.WireReplace`). That is one commit per replace instead of
+khatru's three autocommits, and the address can never be left empty. When the
+event budget runs out mid-replace the transaction rolls back (its "try again" is
+literal), unless it had already started committing, which is counted as
+`stage="replace_commit"`. A version older than the stored one is answered OK
+and not stored, as khatru does. Replaced versions keep their tombstone so an
+old signed version cannot come back after the current one is deleted by id.
+Not used when `WRITE_AHEAD_ENABLED` is on (the write-ahead log keeps its stores).
+
 ### NIP-59 Gift Wrap
 
 | Variable | Default | Description |

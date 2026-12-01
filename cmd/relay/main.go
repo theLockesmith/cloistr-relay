@@ -305,9 +305,8 @@ func main() {
 	// this is where the raw *sql.DB is in scope; the relay constructor only takes
 	// the eventstore backend. Recording runs AFTER the backend's own delete, so a
 	// failed delete does not leave a tombstone for an event that is still present.
-	r.DeleteEvent = append(r.DeleteEvent, func(ctx context.Context, evt *nostr.Event) error {
-		return storage.RecordTombstone(ctx, rawDB, evt.ID, evt.Kind, time.Now().Unix())
-	})
+	// Once WireReplace is registered below, this runs for NIP-09 deletions only.
+	r.DeleteEvent = append(r.DeleteEvent, storage.TombstoneOnDelete(rawDB))
 
 	// Initialize cross-pod event pub/sub (if enabled and cache available)
 	var eventPubSub *pubsub.PubSub
@@ -324,6 +323,20 @@ func main() {
 		eventPubSub.Start()
 		defer eventPubSub.Stop()
 		log.Println("Cross-pod event pub/sub enabled (Dragonfly/Redis)")
+	}
+
+	// Replaceable and addressable events: one transaction per replace instead
+	// of khatru's lookup + delete + tombstone + store autocommits. khatru then
+	// skips StoreEvent for them, so the cross-pod publish runs after the commit
+	// here. Left off when the write-ahead log owns stores, so those keep going
+	// through it.
+	if wal == nil {
+		var afterReplace []func(context.Context, *nostr.Event) error
+		if eventPubSub != nil {
+			afterReplace = append(afterReplace, eventPubSub.CreateStoreEventHook())
+		}
+		storage.WireReplace(r, db.DB.DB, afterReplace...)
+		log.Println("Replaceable events: single-transaction replace")
 	}
 
 	// Initialize NIP-86 management store early so it can be passed to the
