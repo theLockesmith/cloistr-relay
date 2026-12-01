@@ -93,7 +93,7 @@ func TestAsyncCommitOnEventStoreWritesOnly(t *testing.T) {
 	}
 
 	// Inside a write transaction, the way the store and replace run.
-	tx, err := backend.DB.DB.BeginTx(context.Background(), nil)
+	tx, err := backend.DB.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

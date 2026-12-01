@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 	"github.com/fiatjaf/eventstore/postgresql"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
-	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 )
 
 // tunedDialer wraps net.Dialer to implement pq.Dialer with TCP keepalive and
@@ -37,12 +38,23 @@ func (td *tunedDialer) DialContext(ctx context.Context, network, address string)
 
 var tunedConnectTimeout = 5 * time.Second
 
-func newTunedConnector(dsn string) (*pq.Connector, error) {
+// asyncCommitOption makes every session on a connector skip the wait for the
+// WAL flush at commit (synchronous_commit=off). Sent as a startup option, so it
+// applies to that pool's connections only: not the raw pool, and not the
+// shared 'cloistr' role other services use.
+const asyncCommitOption = "-c synchronous_commit=off"
+
+// newTunedConnector builds a pq connector with the relay's dial settings.
+// asyncCommit applies asyncCommitOption (DB_ASYNC_COMMIT, event-store pool).
+func newTunedConnector(dsn string, asyncCommit bool) (*pq.Connector, error) {
 	pqCfg, err := pq.NewConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse database URL: %w", err)
 	}
 	pqCfg.ConnectTimeout = tunedConnectTimeout
+	if asyncCommit {
+		pqCfg.Options = strings.TrimSpace(pqCfg.Options + " " + asyncCommitOption)
+	}
 
 	connector, err := pq.NewConnectorConfig(pqCfg)
 	if err != nil {
@@ -67,7 +79,9 @@ func NewPostgresBackend(cfg *config.Config) (*postgresql.PostgresBackend, error)
 		cfg.DBName,
 	)
 
-	connector, err := newTunedConnector(dbURL)
+	// The event store is where EVENT writes commit; DB_ASYNC_COMMIT stops them
+	// waiting on the shared primary's WAL flush.
+	connector, err := newTunedConnector(dbURL, cfg.DBAsyncCommit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tuned connector: %w", err)
 	}
@@ -124,7 +138,7 @@ func GetDatabaseURL(cfg *config.Config) string {
 // than blocking for the full TCP retransmission timeout.
 func NewRawConnection(cfg *config.Config) (*sql.DB, error) {
 	dbURL := GetDatabaseURL(cfg)
-	connector, err := newTunedConnector(dbURL)
+	connector, err := newTunedConnector(dbURL, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tuned connector: %w", err)
 	}
