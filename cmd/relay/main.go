@@ -28,6 +28,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/cache"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/dbcall"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventbudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/eventcache"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/expiry"
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/giftwrap"
@@ -767,6 +768,15 @@ func main() {
 			pubkey, _ := nostr.GetPublicKey(cfg.GroupsSecretKey)
 			log.Printf("NIP-29 relay-based groups enabled (relay29, pubkey: %s...)", pubkey[:8])
 		}
+	}
+
+	// One deadline per EVENT across every write-path hook registered above, so
+	// a slow database gets the client an "error:" OK instead of silence. After
+	// all hook registration; before metrics and observability, which fold
+	// RejectEvent into one wrapper of their own and log what it refuses.
+	if cfg.EventBudget > 0 {
+		eventbudget.New(cfg.EventBudget).Apply(r)
+		log.Printf("Event processing budget: %v", cfg.EventBudget)
 	}
 
 	// Register Prometheus metrics
