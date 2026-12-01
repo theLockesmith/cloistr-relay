@@ -88,17 +88,15 @@ func (b *Budget) Apply(r *khatru.Relay) {
 	for i, h := range r.DeleteEvent {
 		r.DeleteEvent[i] = b.wrapDelete(h)
 	}
-	for i, h := range r.OnEventSaved {
-		r.OnEventSaved[i] = b.wrapOnSaved(h)
-	}
-	r.OnEventSaved = append(r.OnEventSaved, b.finish)
+	r.OnEventSaved = []func(context.Context, *nostr.Event){b.afterSave(r.OnEventSaved), b.finish}
 	// Ephemeral events run the RejectEvent hooks but never OnEventSaved.
 	r.OnEphemeralEvent = append(r.OnEphemeralEvent, b.finish)
 }
 
-// detachedStoreTimeout bounds a store that outlives its event's budget (see
-// wrapStore). Generous: it only has to beat a stalled connection.
-const detachedStoreTimeout = time.Minute
+// detachedTimeout bounds work that outlives its event's budget: a store after
+// an abandoned replace delete (wrapStore) and the after-save hooks
+// (afterSave). Generous: it only has to beat a stalled connection.
+const detachedTimeout = time.Minute
 
 // address is khatru's "kind:pubkey:d" form, as its replace and #a lookups build it.
 func address(kind int, pubkey, d string) string {
@@ -243,7 +241,7 @@ func (b *Budget) wrapStore(h func(context.Context, *nostr.Event) error) func(con
 				// address with no version at all. Store it anyway, detached
 				// from the client, which is still told to retry.
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), detachedStoreTimeout)
+					ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
 					defer cancel()
 					if err := h(ctx, evt); err != nil {
 						log.Printf("event budget: detached store of %s after abandoned replace failed: %v", evt.ID, err)
@@ -278,14 +276,31 @@ func (b *Budget) wrapDelete(h func(context.Context, *nostr.Event) error) func(co
 	}
 }
 
-func (b *Budget) wrapOnSaved(h func(context.Context, *nostr.Event)) func(context.Context, *nostr.Event) {
+// afterSave runs the after-save hooks in order, detached from the budget.
+//
+// The event is stored by the time they run, and the client is about to be
+// told OK true, so they must run to completion: they record group membership,
+// invites, trust and settings, and a skipped one is a write acknowledged and
+// silently lost. So they always start, even past the deadline, on a context
+// the deadline cannot cancel (with detachedTimeout of its own, keeping the
+// connection's values such as the authed pubkey); only the client's wait is
+// cut at the deadline. They stay one sequence, so a slow hook never ends up
+// running alongside the one after it.
+func (b *Budget) afterSave(hooks []func(context.Context, *nostr.Event)) func(context.Context, *nostr.Event) {
 	return func(ctx context.Context, evt *nostr.Event) {
-		// The event is already stored; past the deadline, stop holding up the
-		// OK and let the hook finish in the background.
-		if _, ok := run(ctx, b.eventDeadline(evt), func(ctx context.Context) struct{} {
-			h(ctx, evt)
-			return struct{}{}
-		}); !ok {
+		deadline := b.eventDeadline(evt)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
+			defer cancel()
+			for _, h := range hooks {
+				h(ctx, evt)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Until(deadline)):
 			exceeded("after_save", evt)
 		}
 	}

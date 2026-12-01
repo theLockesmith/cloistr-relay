@@ -178,12 +178,16 @@ func TestSlowReplaceDeleteAnswersErrorWithinBudget(t *testing.T) {
 }
 
 // After the store the event is saved; a slow follow-up hook must not hold
-// back an OK that is true.
+// back an OK that is true, and must still finish, on a live context, since
+// the client was told the write succeeded.
 func TestSlowOnEventSavedStillAnswersOKWithinBudget(t *testing.T) {
-	block := stuck(t)
+	finished := make(chan error, 1)
 	c := start(t, func(r *khatru.Relay) {
 		r.StoreEvent = append(r.StoreEvent, func(context.Context, *nostr.Event) error { return nil })
-		r.OnEventSaved = append(r.OnEventSaved, func(context.Context, *nostr.Event) { block() })
+		r.OnEventSaved = append(r.OnEventSaved, func(ctx context.Context, _ *nostr.Event) {
+			time.Sleep(2 * budget)
+			finished <- ctx.Err()
+		})
 	})
 	ok, reason, took := c.publish(c.event(1, nil))
 	if !ok {
@@ -191,6 +195,39 @@ func TestSlowOnEventSavedStillAnswersOKWithinBudget(t *testing.T) {
 	}
 	if took > budget+slack {
 		t.Errorf("answered after %v, budget is %v", took, budget)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Errorf("after-save hook finished on a dead context: %v", err)
+		}
+	case <-time.After(readWait):
+		t.Error("after-save hook never finished")
+	}
+}
+
+// After-save hooks keep their order even when the first outlives the budget.
+func TestAfterSaveHooksKeepOrderPastBudget(t *testing.T) {
+	order := make(chan string, 2)
+	c := start(t, func(r *khatru.Relay) {
+		r.StoreEvent = append(r.StoreEvent, func(context.Context, *nostr.Event) error { return nil })
+		r.OnEventSaved = append(r.OnEventSaved,
+			func(context.Context, *nostr.Event) { time.Sleep(2 * budget); order <- "first" },
+			func(context.Context, *nostr.Event) { order <- "second" },
+		)
+	})
+	if ok, reason, _ := c.publish(c.event(1, nil)); !ok {
+		t.Fatalf("OK = false %q", reason)
+	}
+	for _, want := range []string{"first", "second"} {
+		select {
+		case got := <-order:
+			if got != want {
+				t.Fatalf("hook %q ran where %q should have", got, want)
+			}
+		case <-time.After(readWait):
+			t.Fatalf("hook %q never ran", want)
+		}
 	}
 }
 
