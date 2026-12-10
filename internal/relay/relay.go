@@ -48,7 +48,7 @@ func supportedNIPs(cfg *config.Config) []any {
 	if cfg.NIP66Enabled {
 		nips = append(nips, 66)
 	}
-	nips = append(nips, 70, 77, 86, 94)
+	nips = append(nips, 70, 86, 94)
 	return nips
 }
 
@@ -75,9 +75,6 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 
 	// WebSocket message size: explicit rather than inheriting khatru's default.
 	relay.MaxMessageSize = cfg.MaxMessageSize
-
-	// Enable NIP-77 Negentropy sync
-	relay.Negentropy = true
 
 	// Wire up the PostgreSQL backend for event storage
 	relay.StoreEvent = append(relay.StoreEvent, db.SaveEvent)
@@ -132,7 +129,6 @@ func NewRelay(cfg *config.Config, db *postgresql.PostgresBackend, searchPtr *ato
 	})
 
 	log.Printf("Relay '%s' initialized with PostgreSQL storage", cfg.RelayName)
-	log.Println("NIP-77 negentropy sync enabled")
 	if searchPtr != nil {
 		log.Println("NIP-50 search will activate after index initialization")
 	}
@@ -163,9 +159,6 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 
 	// WebSocket message size: explicit rather than inheriting khatru's default.
 	relay.MaxMessageSize = cfg.MaxMessageSize
-
-	// Enable NIP-77 Negentropy sync
-	relay.Negentropy = true
 
 	// Wire up event storage - use WAL if available, otherwise direct to PostgreSQL
 	if wal != nil {
@@ -250,7 +243,6 @@ func NewRelayWithOptions(cfg *config.Config, db *postgresql.PostgresBackend, sea
 	})
 
 	log.Printf("Relay '%s' initialized with PostgreSQL storage", cfg.RelayName)
-	log.Println("NIP-77 negentropy sync enabled")
 	if searchPtr != nil {
 		log.Println("NIP-50 search will activate after index initialization")
 	}
