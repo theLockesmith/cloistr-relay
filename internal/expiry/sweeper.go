@@ -35,7 +35,7 @@ type SweepResult struct {
 	Deleted     int64
 	WouldDelete int64
 	Counts      []KindCount
-	Malformed   int64
+	Malformed   int64 // has an expiration tag but no usable (positive) expiry; never swept
 	Elapsed     time.Duration
 }
 
@@ -83,7 +83,7 @@ func (s *Sweeper) dryRun(ctx context.Context, nowUnix, graceUnix int64, start ti
 	}
 	result.WouldDelete = total
 
-	log.Printf("expiry-sweeper [dry-run]: %d expired events across %d kinds, %d malformed tags (took %v)",
+	log.Printf("expiry-sweeper [dry-run]: %d expired events across %d kinds, %d with no usable expiry (took %v)",
 		total, len(counts), malformed, result.Elapsed)
 	for _, kc := range counts {
 		label := "standard"
@@ -111,7 +111,7 @@ func (s *Sweeper) liveRun(ctx context.Context, nowUnix, graceUnix int64, start t
 		totalToDelete += kc.Count
 	}
 
-	log.Printf("expiry-sweeper: starting deletion of %d expired events (%d malformed skipped)", totalToDelete, malformed)
+	log.Printf("expiry-sweeper: starting deletion of %d expired events (%d with no usable expiry skipped)", totalToDelete, malformed)
 
 	var totalDeleted int64
 	for ctx.Err() == nil {
