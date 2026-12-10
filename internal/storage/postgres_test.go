@@ -40,7 +40,7 @@ func TestTunedConnector_ConnectTimeout(t *testing.T) {
 	defer func() { tunedConnectTimeout = orig }()
 
 	dsn := "postgres://test:test@" + ln.Addr().String() + "/test?sslmode=disable"
-	connector, err := newTunedConnector(dsn)
+	connector, err := newTunedConnector(dsn, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestTunedConnector_HandshakeSucceeds(t *testing.T) {
 	go srv.acceptLoop()
 
 	dsn := "postgres://test:test@" + srv.addr() + "/test?sslmode=disable"
-	connector, err := newTunedConnector(dsn)
+	connector, err := newTunedConnector(dsn, false)
 	if err != nil {
 		t.Fatal(err)
 	}

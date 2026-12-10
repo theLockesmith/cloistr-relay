@@ -789,6 +789,9 @@ func main() {
 	// RejectEvent into one wrapper of their own and log what it refuses. Their
 	// OnEventSaved hooks are appended after this and so are NOT on the budget:
 	// keep anything registered below this point in-memory and fast.
+	if cfg.DBAsyncCommit {
+		log.Println("DB_ASYNC_COMMIT: event-store commits do not wait for the WAL flush (synchronous_commit=off on that pool only)")
+	}
 	if cfg.EventBudget > 0 {
 		eventbudget.New(cfg.EventBudget).Apply(r)
 		log.Printf("Event processing budget: %v", cfg.EventBudget)
