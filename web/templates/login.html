@@ -218,7 +218,8 @@
                     created_at: Math.floor(Date.now() / 1000),
                     tags: [
                         ['u', window.location.origin + '/login/verify'],
-                        ['method', 'POST']
+                        ['method', 'POST'],
+                        authNonceTag()
                     ],
                     content: ''
                 };
@@ -362,7 +363,8 @@
                     created_at: Math.floor(Date.now() / 1000),
                     tags: [
                         ['u', window.location.origin + '/login/verify'],
-                        ['method', 'POST']
+                        ['method', 'POST'],
+                        authNonceTag()
                     ],
                     content: '',
                     pubkey: pubkey

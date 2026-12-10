@@ -64,8 +64,19 @@ async function initBunkerConnection() {
     }
 }
 
-// Create a NIP-98 HTTP Auth event and sign it
-async function createAuthHeader(method, url) {
+function toHex(bytes) {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// A random tag, so that two identical requests in one second are still two
+// different events: an event id is accepted once.
+function authNonceTag() {
+    return ['nonce', toHex(crypto.getRandomValues(new Uint8Array(16)))];
+}
+
+// Create a NIP-98 HTTP Auth event and sign it. A request body is bound to the
+// event by its hash (the payload tag).
+async function createAuthHeader(method, url, body) {
     const authMethod = getAuthMethod();
 
     // Create unsigned event (kind 27235 = NIP-98 HTTP Auth)
@@ -74,10 +85,15 @@ async function createAuthHeader(method, url) {
         created_at: Math.floor(Date.now() / 1000),
         tags: [
             ['u', url],
-            ['method', method.toUpperCase()]
+            ['method', method.toUpperCase()],
+            authNonceTag()
         ],
         content: ''
     };
+    if (body) {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+        event.tags.push(['payload', toHex(new Uint8Array(digest))]);
+    }
 
     let signedEvent;
 
@@ -110,13 +126,13 @@ async function signedRequest(method, path, formData) {
     const url = window.location.origin + path;
 
     try {
-        const authHeader = await createAuthHeader(method, url);
-
         // Convert FormData to URLSearchParams for POST body
-        const body = new URLSearchParams();
+        const params = new URLSearchParams();
         for (const [key, value] of formData.entries()) {
-            body.append(key, value);
+            params.append(key, value);
         }
+        const body = params.toString();
+        const authHeader = await createAuthHeader(method, url, body);
 
         const response = await fetch(url, {
             method: method,
@@ -125,7 +141,7 @@ async function signedRequest(method, path, formData) {
                 'Content-Type': 'application/x-www-form-urlencoded',
                 'HX-Request': 'true'
             },
-            body: body.toString()
+            body: body
         });
 
         // Handle response
