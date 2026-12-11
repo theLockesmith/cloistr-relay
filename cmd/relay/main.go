@@ -808,7 +808,9 @@ func main() {
 
 	// Create HTTP mux to serve both relay and metrics
 	mux := http.NewServeMux()
-	mux.Handle("/", r)
+	// khatru's built-in NIP-86 handler is not exposed; /management is the
+	// only management surface.
+	mux.Handle("/", withoutBuiltinManagement(r))
 	mux.Handle("/metrics", metrics.Handler())
 
 	// Health check endpoint (simple, for Kubernetes probes)
