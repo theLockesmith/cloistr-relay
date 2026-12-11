@@ -864,6 +864,14 @@ func main() {
 		paymentHTTPHandler.RegisterRoutes(mux)
 	}
 
+	// Admin auth events must name this relay's own URL
+	adminOrigins := management.AuthOriginsForRelay(cfg.RelayURL)
+	if o := strings.TrimSpace(os.Getenv("ADMIN_AUTH_ORIGINS")); o != "" {
+		adminOrigins = strings.Split(o, ",")
+	}
+	management.SetAuthOrigins(adminOrigins)
+	log.Printf("Admin auth accepted for %v", adminOrigins)
+
 	// NIP-86 management API endpoint
 	if mgmtStore != nil {
 		mgmtHandler := management.NewHandler(mgmtStore, cfg.AdminPubkeys)
