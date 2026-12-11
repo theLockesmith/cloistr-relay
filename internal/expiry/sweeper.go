@@ -35,7 +35,7 @@ type SweepResult struct {
 	Deleted     int64
 	WouldDelete int64
 	Counts      []KindCount
-	Malformed   int64
+	Malformed   int64 // has an expiration tag but no usable (positive) expiry; never swept
 	Elapsed     time.Duration
 }
 
@@ -83,7 +83,7 @@ func (s *Sweeper) dryRun(ctx context.Context, nowUnix, graceUnix int64, start ti
 	}
 	result.WouldDelete = total
 
-	log.Printf("expiry-sweeper [dry-run]: %d expired events across %d kinds, %d malformed tags (took %v)",
+	log.Printf("expiry-sweeper [dry-run]: %d expired events across %d kinds, %d with no usable expiry (took %v)",
 		total, len(counts), malformed, result.Elapsed)
 	for _, kc := range counts {
 		label := "standard"
@@ -111,7 +111,7 @@ func (s *Sweeper) liveRun(ctx context.Context, nowUnix, graceUnix int64, start t
 		totalToDelete += kc.Count
 	}
 
-	log.Printf("expiry-sweeper: starting deletion of %d expired events (%d malformed skipped)", totalToDelete, malformed)
+	log.Printf("expiry-sweeper: starting deletion of %d expired events (%d with no usable expiry skipped)", totalToDelete, malformed)
 
 	var totalDeleted int64
 	for ctx.Err() == nil {
@@ -143,8 +143,46 @@ func (s *Sweeper) liveRun(ctx context.Context, nowUnix, graceUnix int64, start t
 	return result, nil
 }
 
+// expirationTestSQL evaluates cond against x.v, the expiry of event e as the
+// relay reads it (handlers.GetExpiration): the first expiration tag whose value
+// parses as an int64, whatever later tags say. NULL when there is none.
+//
+// Tag values are anyone's input, so no cast may fail: up to 18 digits always
+// fit bigint. The rare rest (a sign, leading zeros, 19 digits) goes through
+// numeric with the sign and zeros stripped and at most 19 digits left, and is
+// dropped outside int64, as ParseInt does. OFFSET 0 keeps Postgres from
+// repeating the parse for every use of x.v: without the plain-digits branch and
+// that, this ran 15 times slower on 170k events.
+func expirationTestSQL(cond string) string {
+	return `(
+	SELECT ` + cond + `
+	FROM jsonb_array_elements(e.tags) WITH ORDINALITY AS a(t, n)
+	CROSS JOIN LATERAL (
+		SELECT CASE
+			WHEN a.t->>1 ~ '^[0-9]{1,18}$' THEN (a.t->>1)::bigint
+			WHEN a.t->>1 ~ '^[+-]?[0-9]+$' AND length(ltrim(a.t->>1, '+-0')) <= 19 THEN (
+				SELECT CASE WHEN m.v BETWEEN -9223372036854775808 AND 9223372036854775807 THEN m.v::bigint END
+				FROM (SELECT CASE WHEN left(a.t->>1, 1) = '-' THEN -1 ELSE 1 END
+					* ('0' || ltrim(a.t->>1, '+-0'))::numeric AS v) m
+			)
+		END AS v
+		OFFSET 0
+	) x
+	WHERE a.t->>0 = 'expiration' AND x.v IS NOT NULL
+	ORDER BY a.n
+	LIMIT 1
+)`
+}
+
+// sweepableSQL is true for an event the relay already hides
+// (handlers.IsExpired), and for kind 1059 only once the grace has passed too.
+// $1 is now minus the grace, $2 is now. Deleting anything else would remove
+// events readers can still see. The containment check is a cheap first pass.
+var sweepableSQL = `e.tags @> '[["expiration"]]' AND ` +
+	expirationTestSQL(`x.v > 0 AND x.v < CASE WHEN e.kind = 1059 THEN $1::bigint ELSE $2::bigint END`)
+
 // countExpired returns per-kind counts of events eligible for deletion, plus
-// the number of events with malformed (non-numeric) expiration tags.
+// the number of events whose expiration tags give no usable (positive) expiry.
 func (s *Sweeper) countExpired(ctx context.Context, nowUnix, graceUnix int64) ([]KindCount, int64, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -157,15 +195,10 @@ func (s *Sweeper) countExpired(ctx context.Context, nowUnix, graceUnix int64) ([
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT kind, COUNT(*) AS cnt
+		SELECT e.kind, COUNT(*) AS cnt
 		FROM event e
-		WHERE EXISTS (
-			SELECT 1 FROM jsonb_array_elements(e.tags) AS t
-			WHERE t->>0 = 'expiration'
-			  AND t->>1 ~ '^\d{1,18}$'
-			  AND (t->>1)::bigint < CASE WHEN e.kind = 1059 THEN $1::bigint ELSE $2::bigint END
-		)
-		GROUP BY kind
+		WHERE `+sweepableSQL+`
+		GROUP BY e.kind
 		ORDER BY cnt DESC
 	`, graceUnix, nowUnix)
 	if err != nil {
@@ -188,16 +221,9 @@ func (s *Sweeper) countExpired(ctx context.Context, nowUnix, graceUnix int64) ([
 	var malformed int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM event e
-		WHERE EXISTS (
-			SELECT 1 FROM jsonb_array_elements(e.tags) AS t
-			WHERE t->>0 = 'expiration'
-			  AND NOT (t->>1 ~ '^\d{1,18}$')
-		)
-		AND NOT EXISTS (
-			SELECT 1 FROM jsonb_array_elements(e.tags) AS t
-			WHERE t->>0 = 'expiration'
-			  AND t->>1 ~ '^\d{1,18}$'
-		)
+		WHERE e.tags @> '[["expiration"]]'
+		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.tags) AS t WHERE t->>0 = 'expiration')
+		  AND NOT COALESCE(`+expirationTestSQL(`x.v > 0`)+`, false)
 	`).Scan(&malformed)
 	if err != nil {
 		return counts, 0, err
@@ -211,7 +237,7 @@ func (s *Sweeper) countExpired(ctx context.Context, nowUnix, graceUnix int64) ([
 }
 
 // deleteBatch removes up to limit expired events in one statement. It skips
-// events with malformed expiration tags (non-numeric values).
+// events whose expiration tags give no usable expiry.
 func (s *Sweeper) deleteBatch(ctx context.Context, nowUnix, graceUnix int64, limit int) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -227,12 +253,7 @@ func (s *Sweeper) deleteBatch(ctx context.Context, nowUnix, graceUnix int64, lim
 		DELETE FROM event
 		WHERE id IN (
 			SELECT e.id FROM event e
-			WHERE EXISTS (
-				SELECT 1 FROM jsonb_array_elements(e.tags) AS t
-				WHERE t->>0 = 'expiration'
-				  AND t->>1 ~ '^\d{1,18}$'
-				  AND (t->>1)::bigint < CASE WHEN e.kind = 1059 THEN $1::bigint ELSE $2::bigint END
-			)
+			WHERE `+sweepableSQL+`
 			LIMIT $3
 		)
 	`, graceUnix, nowUnix, limit)

@@ -240,6 +240,7 @@ func TestSweep_MalformedExpiration(t *testing.T) {
 	insertEvent(t, db, "good-expired", 1, now-7200, past)
 	insertEvent(t, db, "bad-text", 1, now-7200, "not-a-number")
 	insertEvent(t, db, "bad-negative", 1, now-7200, "-12345")
+	insertEvent(t, db, "zero", 1, now-7200, "0")
 
 	// Insert an event with an empty expiration value directly (insertEvent
 	// skips empty strings, so we insert the tag JSON ourselves).
@@ -268,8 +269,8 @@ func TestSweep_MalformedExpiration(t *testing.T) {
 	if result.Deleted != 0 {
 		t.Errorf("dry-run Deleted = %d, want 0", result.Deleted)
 	}
-	if result.Malformed != 3 {
-		t.Errorf("Malformed = %d, want 3", result.Malformed)
+	if result.Malformed != 4 {
+		t.Errorf("Malformed = %d, want 4 (text, negative, empty, zero)", result.Malformed)
 	}
 }
 
