@@ -42,7 +42,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate NIP-98 authentication
-	pubkey, err := ValidateNIP98Auth(r, h.adminPubkeys)
+	pubkey, err := ValidateNIP98Auth(r, h.adminPubkeys, h.store)
 	if err != nil {
 		log.Printf("Management auth failed: %v", err)
 		writeAuthError(w, err)

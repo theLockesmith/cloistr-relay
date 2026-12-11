@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -11,6 +12,11 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 )
 
+// acceptAll is a UsedEvents that has seen nothing.
+type acceptAll struct{}
+
+func (acceptAll) UseAuthEvent(context.Context, string, time.Time) (bool, error) { return true, nil }
+
 func TestValidateNIP98Auth(t *testing.T) {
 	// Generate a test key pair
 	sk := nostr.GeneratePrivateKey()
@@ -20,7 +26,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 	t.Run("missing auth header", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrMissingAuth {
 			t.Errorf("expected ErrMissingAuth, got %v", err)
 		}
@@ -29,7 +35,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 	t.Run("invalid auth format", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Bearer invalid")
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidAuth {
 			t.Errorf("expected ErrInvalidAuth, got %v", err)
 		}
@@ -38,7 +44,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 	t.Run("invalid base64", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr not-valid-base64!")
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidAuth {
 			t.Errorf("expected ErrInvalidAuth, got %v", err)
 		}
@@ -61,7 +67,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidEvent {
 			t.Errorf("expected ErrInvalidEvent, got %v", err)
 		}
@@ -84,7 +90,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrExpiredAuth {
 			t.Errorf("expected ErrExpiredAuth, got %v", err)
 		}
@@ -106,7 +112,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidURL {
 			t.Errorf("expected ErrInvalidURL, got %v", err)
 		}
@@ -129,7 +135,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidURL {
 			t.Errorf("expected ErrInvalidURL, got %v", err)
 		}
@@ -152,7 +158,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrInvalidMethod {
 			t.Errorf("expected ErrInvalidMethod, got %v", err)
 		}
@@ -178,7 +184,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		_, err := ValidateNIP98Auth(req, adminPubkeys)
+		_, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != ErrNotAdmin {
 			t.Errorf("expected ErrNotAdmin, got %v", err)
 		}
@@ -201,7 +207,7 @@ func TestValidateNIP98Auth(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "http://localhost:3334/management", nil)
 		req.Header.Set("Authorization", "Nostr "+encoded)
-		pubkey, err := ValidateNIP98Auth(req, adminPubkeys)
+		pubkey, err := ValidateNIP98Auth(req, adminPubkeys, acceptAll{})
 		if err != nil {
 			t.Errorf("expected no error, got %v", err)
 		}

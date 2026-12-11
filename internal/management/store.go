@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Store handles database operations for relay management
@@ -22,6 +23,22 @@ type Store struct {
 // NewStore creates a new management store with the given database connection
 func NewStore(db *sql.DB) *Store {
 	return &Store{db: db}
+}
+
+// UseAuthEvent implements UsedEvents.
+func (s *Store) UseAuthEvent(ctx context.Context, id string, until time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO management_used_auth_events (event_id, expires_at)
+		VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING`, id, until)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	// Clearing old rows is housekeeping: the next request does it if this fails.
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM management_used_auth_events WHERE expires_at < now()`)
+	return n == 1, nil
 }
 
 // Init creates the management tables if they don't exist
@@ -79,6 +96,12 @@ func (s *Store) Init() error {
 			pubkey TEXT PRIMARY KEY,
 			reason TEXT,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);
+
+		-- Admin auth events (NIP-98) already used, until they are too old to matter
+		CREATE TABLE IF NOT EXISTS management_used_auth_events (
+			event_id TEXT PRIMARY KEY,
+			expires_at TIMESTAMPTZ NOT NULL
 		);
 
 		-- Create indexes for faster lookups

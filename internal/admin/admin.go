@@ -294,7 +294,7 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		var pubkey string
 
 		// First, try NIP-98 auth (for HTMX requests with signed headers)
-		if nip98Pubkey, err := management.ValidateNIP98Auth(r, h.adminPubkeys); err == nil {
+		if nip98Pubkey, err := management.ValidateNIP98Auth(r, h.adminPubkeys, h.store); err == nil {
 			pubkey = nip98Pubkey
 		} else {
 			// Try session cookie
@@ -344,7 +344,7 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 
 // handleLoginVerify validates NIP-98 auth and creates a session cookie
 func (h *Handler) handleLoginVerify(w http.ResponseWriter, r *http.Request) {
-	pubkey, err := management.ValidateNIP98Auth(r, h.adminPubkeys)
+	pubkey, err := management.ValidateNIP98Auth(r, h.adminPubkeys, h.store)
 	if err != nil {
 		http.Error(w, "Authentication failed: "+err.Error(), http.StatusUnauthorized)
 		return
