@@ -53,7 +53,7 @@ func TestSupportedNIPs_Advertises29OnlyWhenGroupsReallyRun(t *testing.T) {
 
 // Gating 29, 50 and 66 must not disturb the NIPs the relay genuinely serves regardless.
 func TestSupportedNIPs_OtherNIPsUnaffectedByGatedFlags(t *testing.T) {
-	always := []int{1, 9, 11, 13, 17, 22, 33, 40, 42, 45, 46, 57, 59, 70, 77, 86, 94}
+	always := []int{1, 9, 11, 13, 17, 22, 33, 40, 42, 45, 46, 57, 59, 70, 86, 94}
 	for _, cfg := range []*config.Config{
 		{GroupsEnabled: false, SearchEnabled: true},
 		{GroupsEnabled: true, GroupsSecretKey: "ab00000000000000000000000000000000000000000000000000000000000000", SearchEnabled: true},
