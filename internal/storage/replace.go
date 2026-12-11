@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/fiatjaf/eventstore"
@@ -15,6 +14,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/commitgate"
+	"git.aegis-hq.xyz/coldforge/cloistr-relay/internal/handlers"
 )
 
 // TombstoneOnDelete records a tombstone for every event a DeleteEvent hook
@@ -133,7 +133,7 @@ func ReplaceEvent(ctx context.Context, db *sql.DB, evt *nostr.Event) error {
 		switch {
 		case v.id == evt.ID:
 			return eventstore.ErrDupEvent
-		case isOlder(v, evt) || expired(v.tags, now):
+		case isOlder(v, evt) || expired(v.tags):
 			// An expired version is invisible to khatru's lookup (the relay's
 			// query hook filters NIP-40 expiry), so it never blocked a newer
 			// write there; it doesn't here either, and is cleaned up.
@@ -187,12 +187,9 @@ func isOlder(prev storedVersion, next *nostr.Event) bool {
 		(prev.createdAt == int64(next.CreatedAt) && prev.id > next.ID)
 }
 
-// expired reports a NIP-40 expiration tag in the past.
-func expired(tags nostr.Tags, now int64) bool {
-	t := tags.Find("expiration")
-	if len(t) < 2 {
-		return false
-	}
-	at, err := strconv.ParseInt(t[1], 10, 64)
-	return err == nil && at <= now
+// expired reports whether the relay hides an event with these tags as past its
+// NIP-40 expiry. It asks the relay's own rule, so a version readers can still
+// see never gives way to an older one.
+func expired(tags nostr.Tags) bool {
+	return handlers.IsExpired(&nostr.Event{Tags: tags})
 }
