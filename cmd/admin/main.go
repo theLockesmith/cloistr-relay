@@ -59,19 +59,26 @@ func main() {
 	}
 
 	// Set up admin handler
+	// Admin auth events must name this server's own origin(s)
+	origins := parseCommaSeparated(os.Getenv("ADMIN_AUTH_ORIGINS"))
+	if len(origins) == 0 {
+		log.Fatal("ADMIN_AUTH_ORIGINS is required, such as https://relay-admin.example.org")
+	}
+	management.SetAuthOrigins(origins)
+
 	handler := admin.NewHandler(store, adminPubkeys)
 
 	// Load HAVEN config from environment (same as relay)
 	if envBool("HAVEN_ENABLED") {
 		havenConfig := &haven.Config{
-			Enabled:               true,
-			OwnerPubkey:           os.Getenv("HAVEN_OWNER_PUBKEY"),
-			AllowPublicOutboxRead: envBool("HAVEN_ALLOW_PUBLIC_OUTBOX_READ"),
-			AllowPublicInboxWrite: envBool("HAVEN_ALLOW_PUBLIC_INBOX_WRITE"),
-			RequireAuthForChat:    envBool("HAVEN_REQUIRE_AUTH_FOR_CHAT"),
-			RequireAuthForPrivate: envBool("HAVEN_REQUIRE_AUTH_FOR_PRIVATE"),
-			BlastrEnabled:         envBool("HAVEN_BLASTR_ENABLED"),
-			BlastrRelays:          parseCommaSeparated(os.Getenv("HAVEN_BLASTR_RELAYS")),
+			Enabled:                 true,
+			OwnerPubkey:             os.Getenv("HAVEN_OWNER_PUBKEY"),
+			AllowPublicOutboxRead:   envBool("HAVEN_ALLOW_PUBLIC_OUTBOX_READ"),
+			AllowPublicInboxWrite:   envBool("HAVEN_ALLOW_PUBLIC_INBOX_WRITE"),
+			RequireAuthForChat:      envBool("HAVEN_REQUIRE_AUTH_FOR_CHAT"),
+			RequireAuthForPrivate:   envBool("HAVEN_REQUIRE_AUTH_FOR_PRIVATE"),
+			BlastrEnabled:           envBool("HAVEN_BLASTR_ENABLED"),
+			BlastrRelays:            parseCommaSeparated(os.Getenv("HAVEN_BLASTR_RELAYS")),
 			ImporterEnabled:         envBool("HAVEN_IMPORTER_ENABLED"),
 			ImporterRelays:          parseCommaSeparated(os.Getenv("HAVEN_IMPORTER_RELAYS")),
 			ImporterRealtimeEnabled: envBool("HAVEN_IMPORTER_REALTIME"),

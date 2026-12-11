@@ -11,8 +11,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nbd-wtf/go-nostr"
@@ -96,8 +98,7 @@ func ValidateNIP98Auth(r *http.Request, adminPubkeys []string, used UsedEvents) 
 	if len(uTag) < 2 {
 		return "", ErrInvalidURL
 	}
-	requestURL := getRequestURL(r)
-	if uTag[1] != requestURL {
+	if !originMatches(uTag[1], r) {
 		return "", ErrInvalidURL
 	}
 
@@ -176,21 +177,39 @@ func checkPayload(r *http.Request, tags nostr.Tags) error {
 	return nil
 }
 
-// getRequestURL reconstructs the full request URL for validation
-func getRequestURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	// Check for forwarded protocol (behind reverse proxy)
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = proto
-	}
+var authOrigins atomic.Pointer[[]string]
 
-	host := r.Host
-	if fwdHost := r.Header.Get("X-Forwarded-Host"); fwdHost != "" {
-		host = fwdHost
-	}
+// SetAuthOrigins sets the origins, such as https://relay.example.org, that an
+// admin auth event's URL may name. Until it is called no event is accepted.
+// The request's own Host and X-Forwarded-* headers are not used: they come from
+// the client, so an event signed for another relay could be sent here.
+func SetAuthOrigins(origins []string) {
+	o := slices.Clone(origins)
+	authOrigins.Store(&o)
+}
 
-	return scheme + "://" + host + r.URL.Path
+// AuthOriginsForRelay returns the origins of a relay served at relayURL (ws or
+// wss): its own host, and for a host starting "relay." the admin host
+// "relay-admin." beside it.
+func AuthOriginsForRelay(relayURL string) []string {
+	u, err := url.Parse(relayURL)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	scheme := "https"
+	if u.Scheme == "ws" || u.Scheme == "http" {
+		scheme = "http"
+	}
+	origins := []string{scheme + "://" + u.Host}
+	if rest, ok := strings.CutPrefix(u.Host, "relay."); ok {
+		origins = append(origins, scheme+"://relay-admin."+rest)
+	}
+	return origins
+}
+
+// originMatches reports whether u is this request's path on a configured origin.
+func originMatches(u string, r *http.Request) bool {
+	origins := authOrigins.Load()
+	return origins != nil && slices.Contains(*origins, strings.TrimSuffix(u, r.URL.Path)) &&
+		strings.HasSuffix(u, r.URL.Path)
 }
